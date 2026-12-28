@@ -4,386 +4,169 @@ import { supabase } from '@/lib/supabase';
 import { useGameStore } from '@/lib/store';
 import Avatar2D from './Avatar2D';
 import ChatBox from './ChatBox';
-import type { Player } from '@/lib/supabase';
+import type { RoomPlayer, Profile } from '@/lib/supabase';
 
-interface RoomProps {
-  onOpenEditor: () => void;
-  onLeave: () => void;
-}
+interface Props { onLeave: () => void; onProfile: (id: string) => void; onEditor: () => void; }
 
-const BG_THEMES: Record<string, { bg: string; floor: string; accent: string; label: string }> = {
-  purple_lounge: {
-    bg: 'linear-gradient(180deg, #1a0a2e 0%, #2d1b4e 60%, #1a0f2e 100%)',
-    floor: 'rgba(100,50,200,0.15)',
-    accent: '#7C3AED',
-    label: 'Mor Lounge',
-  },
-  beach: {
-    bg: 'linear-gradient(180deg, #87CEEB 0%, #98D8E8 50%, #F4A460 80%, #DEB887 100%)',
-    floor: 'rgba(222,184,135,0.4)',
-    accent: '#FF8C00',
-    label: 'Plaj',
-  },
-  forest: {
-    bg: 'linear-gradient(180deg, #1a2a1a 0%, #2d4a2d 50%, #1a3a1a 100%)',
-    floor: 'rgba(50,100,50,0.3)',
-    accent: '#228B22',
-    label: 'Orman',
-  },
-  city: {
-    bg: 'linear-gradient(180deg, #0a0a1a 0%, #1a1a3a 50%, #2a2a4a 100%)',
-    floor: 'rgba(50,50,100,0.3)',
-    accent: '#4169E1',
-    label: 'Şehir',
-  },
-  cafe: {
-    bg: 'linear-gradient(180deg, #2a1a0a 0%, #3d2b1a 50%, #2a1a0a 100%)',
-    floor: 'rgba(100,70,30,0.3)',
-    accent: '#D2691E',
-    label: 'Kafe',
-  },
+const THEMES: Record<string, { bg: string; floor: string; wall: string; accent: string }> = {
+  purple_lounge: { bg:'linear-gradient(180deg,#1a0a2e 0%,#2d1b4e 55%,#3d2060 100%)', floor:'rgba(80,30,160,0.25)', wall:'rgba(60,20,120,0.4)', accent:'#7C3AED' },
+  beach: { bg:'linear-gradient(180deg,#87CEEB 0%,#B0E2FF 40%,#F4E4A0 70%,#D2B48C 100%)', floor:'rgba(210,180,140,0.5)', wall:'rgba(135,206,235,0.3)', accent:'#F59E0B' },
+  forest: { bg:'linear-gradient(180deg,#0a1a0a 0%,#1a3a1a 50%,#2a5a1a 100%)', floor:'rgba(40,80,20,0.4)', wall:'rgba(20,50,10,0.5)', accent:'#22C55E' },
+  city: { bg:'linear-gradient(180deg,#050510 0%,#0a0a1e 50%,#101030 100%)', floor:'rgba(20,20,60,0.5)', wall:'rgba(10,10,40,0.6)', accent:'#3B82F6' },
+  cafe: { bg:'linear-gradient(180deg,#1a0d05 0%,#2d1a0a 50%,#3d2510 100%)', floor:'rgba(80,50,20,0.4)', wall:'rgba(50,25,10,0.5)', accent:'#D97706' },
 };
 
-export default function Room({ onOpenEditor, onLeave }: RoomProps) {
-  const { currentRoom, players, updatePlayer, removePlayer, setPlayers, playerId, username, avatar, myX, myY, setMyPosition } = useGameStore();
+export default function Room({ onLeave, onProfile, onEditor }: Props) {
+  const { currentRoom, roomPlayers, setRoomPlayers, upsertRoomPlayer, removeRoomPlayer, profile } = useGameStore();
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
-  const positionRef = useRef({ x: myX, y: myY });
-  const roomRef = useRef<HTMLDivElement>(null);
-
-  const theme = BG_THEMES[currentRoom?.bg_theme ?? 'purple_lounge'] ?? BG_THEMES.purple_lounge;
-
-  // Join room: broadcast presence
-  const joinRoom = useCallback(async () => {
-    if (!currentRoom || !playerId) return;
-
-    const myPlayer: Player = {
-      id: playerId,
-      username: username!,
-      avatar,
-      x: myX,
-      y: myY,
-      room_id: currentRoom.id,
-    };
-
-    // Upsert player in DB
-    await supabase.from('players').upsert(myPlayer);
-
-    // Load all players in room
-    const { data } = await supabase.from('players').select('*').eq('room_id', currentRoom.id);
-    if (data) setPlayers(data as Player[]);
-
-    // Subscribe realtime
-    const channel = supabase
-      .channel(`room:${currentRoom.id}`)
-      .on('broadcast', { event: 'player_move' }, ({ payload }) => {
-        if (payload.id !== playerId) updatePlayer(payload as Player);
-      })
-      .on('broadcast', { event: 'player_leave' }, ({ payload }) => {
-        removePlayer(payload.id);
-      })
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'players', filter: `room_id=eq.${currentRoom.id}` },
-        ({ new: p }) => updatePlayer(p as Player)
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'players', filter: `room_id=eq.${currentRoom.id}` },
-        ({ new: p }) => updatePlayer(p as Player)
-      )
-      .on(
-        'postgres_changes',
-        { event: 'DELETE', schema: 'public', table: 'players', filter: `room_id=eq.${currentRoom.id}` },
-        ({ old: p }) => removePlayer((p as Player).id)
-      )
-      .subscribe();
-
-    channelRef.current = channel;
-  }, [currentRoom, playerId]);
+  const sceneRef = useRef<HTMLDivElement>(null);
+  const theme = THEMES[currentRoom?.bg_theme ?? 'purple_lounge'] ?? THEMES.purple_lounge;
 
   useEffect(() => {
+    if (!currentRoom || !profile) return;
     joinRoom();
-    return () => {
-      leaveRoom();
-    };
+    return () => { leaveRoom(); };
   }, [currentRoom?.id]);
 
+  const joinRoom = async () => {
+    if (!currentRoom || !profile) return;
+
+    // Insert presence
+    await supabase.from('room_players').upsert({ user_id: profile.id, room_id: currentRoom.id, x: 50, y: 70 }, { onConflict: 'user_id,room_id' });
+
+    // Load all players + their profiles
+    const { data } = await supabase.from('room_players').select('*, profile:profiles(*)').eq('room_id', currentRoom.id);
+    if (data) setRoomPlayers(data as RoomPlayer[]);
+
+    // Realtime
+    const ch = supabase.channel(`room:${currentRoom.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'room_players', filter: `room_id=eq.${currentRoom.id}` },
+        async ({ eventType, new: n, old: o }) => {
+          if (eventType === 'DELETE') { removeRoomPlayer((o as RoomPlayer).user_id); return; }
+          const rp = n as RoomPlayer;
+          // fetch profile
+          const { data: pd } = await supabase.from('profiles').select('*').eq('id', rp.user_id).single();
+          upsertRoomPlayer({ ...rp, profile: pd as Profile });
+        })
+      .subscribe();
+    channelRef.current = ch;
+
+    // Update profile online status
+    await supabase.from('profiles').update({ is_online: true, current_room_id: currentRoom.id }).eq('id', profile.id);
+  };
+
   const leaveRoom = async () => {
-    if (!currentRoom || !playerId) return;
-    channelRef.current?.send({ type: 'broadcast', event: 'player_leave', payload: { id: playerId } });
-    await supabase.from('players').delete().eq('id', playerId);
+    if (!profile) return;
+    await supabase.from('room_players').delete().eq('user_id', profile.id);
+    await supabase.from('profiles').update({ is_online: false, current_room_id: null }).eq('id', profile.id);
     if (channelRef.current) supabase.removeChannel(channelRef.current);
   };
 
-  // Move avatar on tap/click
-  const handleRoomTap = useCallback(async (e: React.MouseEvent | React.TouchEvent) => {
-    if (!roomRef.current || !currentRoom || !playerId) return;
-    const rect = roomRef.current.getBoundingClientRect();
-
-    let clientX: number, clientY: number;
-    if ('touches' in e) {
-      clientX = e.touches[0]?.clientX ?? e.changedTouches[0].clientX;
-      clientY = e.touches[0]?.clientY ?? e.changedTouches[0].clientY;
-    } else {
-      clientX = e.clientX;
-      clientY = e.clientY;
-    }
-
-    const x = ((clientX - rect.left) / rect.width) * 100;
-    const y = ((clientY - rect.top) / rect.height) * 100;
-
-    // Clamp to walkable area (ground level)
-    const clampedX = Math.max(5, Math.min(90, x));
-    const clampedY = Math.max(55, Math.min(85, y));
-
-    setMyPosition(clampedX, clampedY);
-    positionRef.current = { x: clampedX, y: clampedY };
-
-    const updatedPlayer: Player = {
-      id: playerId,
-      username: username!,
-      avatar,
-      x: clampedX,
-      y: clampedY,
-      room_id: currentRoom.id,
-    };
-
-    // Broadcast position to others
-    channelRef.current?.send({
-      type: 'broadcast',
-      event: 'player_move',
-      payload: updatedPlayer,
-    });
-
-    // Persist to DB (throttled by nature of user action)
-    await supabase.from('players').upsert(updatedPlayer);
-  }, [currentRoom, playerId, username, avatar]);
+  const handleTap = useCallback(async (e: React.MouseEvent | React.TouchEvent) => {
+    if (!sceneRef.current || !currentRoom || !profile) return;
+    const rect = sceneRef.current.getBoundingClientRect();
+    let cx: number, cy: number;
+    if ('touches' in e) { cx = e.touches[0]?.clientX ?? (e as React.TouchEvent).changedTouches[0].clientX; cy = e.touches[0]?.clientY ?? (e as React.TouchEvent).changedTouches[0].clientY; }
+    else { cx = (e as React.MouseEvent).clientX; cy = (e as React.MouseEvent).clientY; }
+    const x = Math.max(5, Math.min(90, ((cx - rect.left) / rect.width) * 100));
+    const y = Math.max(52, Math.min(82, ((cy - rect.top) / rect.height) * 100));
+    await supabase.from('room_players').update({ x, y }).eq('user_id', profile.id).eq('room_id', currentRoom.id);
+  }, [currentRoom, profile]);
 
   if (!currentRoom) return null;
 
   return (
-    <div
-      style={{
-        position: 'relative',
-        width: '100%',
-        height: '100%',
-        background: theme.bg,
-        overflow: 'hidden',
-      }}
-    >
+    <div style={{ position:'relative', width:'100%', height:'100%', background: theme.bg, overflow:'hidden' }}>
       {/* Top bar */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '10px 16px',
-          background: 'rgba(0,0,0,0.3)',
-          backdropFilter: 'blur(8px)',
-          zIndex: 10,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button
-            onClick={() => { leaveRoom(); onLeave(); }}
-            style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.7)', cursor: 'pointer', fontSize: 20 }}
-            aria-label="Çıkış"
-          >
-            ←
-          </button>
-          <span style={{ color: '#E0BBFF', fontWeight: 600, fontSize: 15 }}>{currentRoom.name}</span>
+      <div style={{ position:'absolute', top:0, left:0, right:0, display:'flex', alignItems:'center', justifyContent:'space-between', padding:'10px 14px', background:'rgba(0,0,0,0.35)', backdropFilter:'blur(8px)', zIndex:30 }}>
+        <div style={{ display:'flex', alignItems:'center', gap:8 }}>
+          <button onClick={() => { leaveRoom(); onLeave(); }} style={{ background:'none', border:'none', color:'rgba(255,255,255,0.6)', cursor:'pointer', fontSize:20, lineHeight:1 }}>←</button>
+          <span style={{ color:'#E0BBFF', fontWeight:700, fontSize:14 }}>{currentRoom.name}</span>
+          <span style={{ color:'var(--text3)', fontSize:12 }}>👥 {roomPlayers.length}</span>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <span style={{ color: 'rgba(255,255,255,0.5)', fontSize: 12, alignSelf: 'center' }}>
-            👥 {players.length}
-          </span>
-          <button
-            onClick={onOpenEditor}
-            style={{
-              padding: '6px 14px',
-              borderRadius: 20,
-              background: 'rgba(124,58,237,0.5)',
-              border: '1px solid rgba(159,103,255,0.4)',
-              color: '#E0BBFF',
-              cursor: 'pointer',
-              fontSize: 13,
-            }}
-          >
-            ✏️ Avatar
-          </button>
-        </div>
+        <button onClick={onEditor} style={{ padding:'6px 12px', borderRadius:20, background:'rgba(124,58,237,0.4)', border:'1px solid rgba(159,103,255,0.3)', color:'#E0BBFF', cursor:'pointer', fontSize:12 }}>✏️ Avatar</button>
       </div>
 
-      {/* Room scene - clickable area */}
-      <div
-        ref={roomRef}
-        onClick={handleRoomTap}
-        style={{
-          position: 'absolute',
-          inset: 0,
-          cursor: 'crosshair',
-        }}
-      >
-        {/* Decorative background elements */}
-        <RoomDecorations theme={currentRoom.bg_theme} />
-
-        {/* Floor */}
-        <div
-          style={{
-            position: 'absolute',
-            bottom: '15%',
-            left: 0,
-            right: 0,
-            height: '30%',
-            background: theme.floor,
-            borderTop: `2px solid ${theme.accent}22`,
-          }}
-        />
+      {/* Scene */}
+      <div ref={sceneRef} onClick={handleTap} style={{ position:'absolute', inset:0, cursor:'crosshair' }}>
+        {/* 2.5D Perspective floor */}
+        <div style={{ position:'absolute', bottom:'14%', left:0, right:0, height:'35%', background: theme.floor, borderTop:`2px solid ${theme.accent}22`, transform:'perspective(400px) rotateX(5deg)', transformOrigin:'bottom' }}/>
+        {/* Wall decor */}
+        <WallDecor theme={currentRoom.bg_theme} accent={theme.accent}/>
 
         {/* Players */}
-        {players.map((player) => (
-          <div
-            key={player.id}
-            style={{
-              position: 'absolute',
-              left: `${player.x}%`,
-              top: `${player.y}%`,
-              transform: 'translate(-50%, -100%)',
-              transition: 'left 0.3s ease, top 0.3s ease',
-              zIndex: Math.round(player.y),
-              pointerEvents: 'none',
-            }}
-          >
-            <Avatar2D
-              config={player.avatar}
-              size={70}
-              username={player.username}
-              showName
-              isMe={player.id === playerId}
-            />
-          </div>
-        ))}
+        {roomPlayers.map(rp => {
+          const p = rp.profile;
+          const cfg = p?.avatar_config ?? { skinColor:'#F4C5A0', hairStyle:'long', hairColor:'#3D1F00', topStyle:'tshirt', topColor:'#7C3AED', bottomStyle:'pants', bottomColor:'#1E40AF', eyeColor:'#3D1F00', accessory:'none' };
+          return (
+            <div key={rp.user_id} style={{ position:'absolute', left:`${rp.x}%`, top:`${rp.y}%`, transform:'translate(-50%,-100%)', transition:'left 0.4s cubic-bezier(.4,0,.2,1),top 0.4s cubic-bezier(.4,0,.2,1)', zIndex: Math.round(rp.y) }}>
+              <Avatar2D config={cfg} size={68} username={p?.username} showName isMe={rp.user_id === profile?.id} onClick={() => p && onProfile(p.id)}/>
+            </div>
+          );
+        })}
       </div>
 
       {/* Chat */}
-      <ChatBox roomId={currentRoom.id} />
+      <ChatBox roomId={currentRoom.id}/>
     </div>
   );
 }
 
-function RoomDecorations({ theme }: { theme: string }) {
-  if (theme === 'beach') {
-    return (
-      <>
-        {/* Sun */}
-        <div style={{ position: 'absolute', top: 60, right: 60, width: 50, height: 50, background: '#FFD700', borderRadius: '50%', boxShadow: '0 0 30px #FFD700' }} />
-        {/* Waves */}
-        <svg style={{ position: 'absolute', bottom: '14%', width: '100%' }} height="30" viewBox="0 0 400 30">
-          <path d="M0,15 Q50,0 100,15 Q150,30 200,15 Q250,0 300,15 Q350,30 400,15" fill="none" stroke="rgba(135,206,235,0.5)" strokeWidth="3" />
-        </svg>
-      </>
-    );
-  }
-  if (theme === 'city') {
-    return (
-      <>
-        {/* Buildings */}
-        {[20, 50, 70, 85, 10].map((x, i) => (
-          <div key={i} style={{
-            position: 'absolute',
-            bottom: '28%',
-            left: `${x}%`,
-            width: 40,
-            height: [80, 120, 60, 100, 70][i],
-            background: `rgba(30,30,80,${0.6 + i * 0.08})`,
-            border: '1px solid rgba(100,100,200,0.3)',
-          }}>
-            {/* Windows */}
-            {[0, 1, 2].map((r) => (
-              <div key={r} style={{ display: 'flex', gap: 4, padding: 4, justifyContent: 'center' }}>
-                {[0, 1].map((c) => (
-                  <div key={c} style={{ width: 6, height: 6, background: Math.random() > 0.4 ? '#FFE066' : 'rgba(255,255,255,0.1)', borderRadius: 1 }} />
-                ))}
-              </div>
-            ))}
-          </div>
-        ))}
-        {/* Stars */}
-        {Array.from({ length: 20 }).map((_, i) => (
-          <div key={i} style={{
-            position: 'absolute',
-            top: `${Math.random() * 40}%`,
-            left: `${Math.random() * 100}%`,
-            width: 2,
-            height: 2,
-            background: '#fff',
-            borderRadius: '50%',
-            opacity: 0.6 + Math.random() * 0.4,
-          }} />
-        ))}
-      </>
-    );
-  }
-  if (theme === 'forest') {
-    return (
-      <>
-        {[10, 25, 70, 85, 50].map((x, i) => (
-          <div key={i} style={{ position: 'absolute', bottom: '28%', left: `${x}%` }}>
-            <svg width="60" height="100" viewBox="0 0 60 100">
-              <rect x="22" y="70" width="16" height="30" fill="#5D3A1A" />
-              <polygon points="30,0 60,70 0,70" fill={`hsl(${130 + i * 10},50%,${25 + i * 3}%)`} />
-              <polygon points="30,20 55,75 5,75" fill={`hsl(${135 + i * 10},55%,${30 + i * 3}%)`} />
-            </svg>
-          </div>
-        ))}
-      </>
-    );
-  }
-  if (theme === 'cafe') {
-    return (
-      <>
-        {/* Tables */}
-        {[20, 65].map((x, i) => (
-          <div key={i} style={{ position: 'absolute', bottom: '28%', left: `${x}%`, transform: 'translateX(-50%)' }}>
-            <svg width="80" height="50" viewBox="0 0 80 50">
-              <ellipse cx="40" cy="15" rx="35" ry="10" fill="#8B4513" opacity="0.8" />
-              <rect x="17" y="20" width="6" height="30" rx="2" fill="#6B3410" />
-              <rect x="57" y="20" width="6" height="30" rx="2" fill="#6B3410" />
-              {/* Cup */}
-              <rect x="32" y="5" width="12" height="10" rx="2" fill="#fff" opacity="0.9" />
-            </svg>
-          </div>
-        ))}
-      </>
-    );
-  }
-  // Default: purple lounge
-  return (
+function WallDecor({ theme, accent }: { theme: string; accent: string }) {
+  if (theme === 'purple_lounge') return (
     <>
-      {/* Floating particles */}
-      {Array.from({ length: 15 }).map((_, i) => (
-        <div
-          key={i}
-          style={{
-            position: 'absolute',
-            top: `${10 + Math.random() * 60}%`,
-            left: `${Math.random() * 100}%`,
-            width: 3 + Math.random() * 4,
-            height: 3 + Math.random() * 4,
-            background: `hsl(${270 + Math.random() * 60},80%,70%)`,
-            borderRadius: '50%',
-            opacity: 0.3 + Math.random() * 0.4,
-            animation: `float ${3 + Math.random() * 4}s ease-in-out infinite`,
-          }}
-        />
+      {/* Neon sign */}
+      <div style={{ position:'absolute', top:'12%', left:'50%', transform:'translateX(-50%)', background:'rgba(0,0,0,0.6)', border:`1px solid ${accent}66`, borderRadius:12, padding:'6px 18px', color: accent, fontSize:13, fontWeight:700, boxShadow:`0 0 20px ${accent}44`, letterSpacing:2, whiteSpace:'nowrap' }}>✦ VarRisse ✦</div>
+      {/* Floating orbs */}
+      {[15,80,30,70].map((x,i) => (
+        <div key={i} style={{ position:'absolute', top:`${20+i*8}%`, left:`${x}%`, width:8, height:8, borderRadius:'50%', background:accent, opacity:0.3, animation:`float ${3+i}s ease-in-out infinite`, animationDelay:`${i*0.8}s` }}/>
       ))}
-      {/* Neon lines */}
-      <div style={{ position: 'absolute', top: '20%', left: 0, right: 0, height: 1, background: 'linear-gradient(90deg, transparent, rgba(159,103,255,0.3), transparent)' }} />
-      <div style={{ position: 'absolute', top: '50%', left: 0, right: 0, height: 1, background: 'linear-gradient(90deg, transparent, rgba(159,103,255,0.2), transparent)' }} />
     </>
   );
+  if (theme === 'beach') return (
+    <>
+      <div style={{ position:'absolute', top:'8%', right:'10%', width:60, height:60, background:'#FFD700', borderRadius:'50%', boxShadow:'0 0 40px #FFD70088' }}/>
+      <svg style={{ position:'absolute', bottom:'13%', width:'100%' }} height="30" viewBox="0 0 400 30">
+        <path d="M0,15 Q50,0 100,15 Q150,30 200,15 Q250,0 300,15 Q350,30 400,15" fill="none" stroke="rgba(135,206,235,0.6)" strokeWidth="3"/>
+      </svg>
+    </>
+  );
+  if (theme === 'city') return (
+    <>
+      {[8,22,42,62,78,88].map((x,i) => (
+        <div key={i} style={{ position:'absolute', bottom:'28%', left:`${x}%`, width:35+i*5, height:60+i*20, background:'rgba(20,20,60,0.8)', border:'1px solid rgba(60,60,150,0.4)' }}>
+          {[0,1,2,3].map(r => <div key={r} style={{ display:'flex', gap:3, padding:4, justifyContent:'center' }}>{[0,1].map(c => <div key={c} style={{ width:5, height:5, background:Math.random()>0.4?'#FFE06688':'rgba(255,255,255,0.08)', borderRadius:1 }}/>)}</div>)}
+        </div>
+      ))}
+    </>
+  );
+  if (theme === 'forest') return (
+    <>
+      {[5,20,40,65,82].map((x,i) => (
+        <div key={i} style={{ position:'absolute', bottom:'28%', left:`${x}%` }}>
+          <svg width="55" height="95" viewBox="0 0 55 95">
+            <rect x="20" y="65" width="15" height="30" fill="#5D3A1A"/>
+            <polygon points="27,0 54,65 0,65" fill={`hsl(${125+i*8},45%,${20+i*4}%)`}/>
+            <polygon points="27,18 50,70 4,70" fill={`hsl(${130+i*8},50%,${25+i*4}%)`}/>
+          </svg>
+        </div>
+      ))}
+    </>
+  );
+  if (theme === 'cafe') return (
+    <>
+      <div style={{ position:'absolute', top:'10%', left:'50%', transform:'translateX(-50%)', color:'#D97706', fontSize:22, fontWeight:800, textShadow:'0 0 15px #D9770688', letterSpacing:1 }}>☕ VarRisse Kafe</div>
+      {[20,65].map((x,i) => (
+        <div key={i} style={{ position:'absolute', bottom:'28%', left:`${x}%`, transform:'translateX(-50%)' }}>
+          <svg width="80" height="45" viewBox="0 0 80 45">
+            <ellipse cx="40" cy="12" rx="34" ry="9" fill="#8B4513" opacity="0.85"/>
+            <rect x="15" y="18" width="6" height="27" rx="2" fill="#6B3410"/>
+            <rect x="59" y="18" width="6" height="27" rx="2" fill="#6B3410"/>
+            <rect x="30" y="2" width="12" height="10" rx="2" fill="white" opacity="0.9"/>
+          </svg>
+        </div>
+      ))}
+    </>
+  );
+  return null;
 }

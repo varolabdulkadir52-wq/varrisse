@@ -1,84 +1,69 @@
 'use client';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { AvatarConfig, Player, ChatMessage, Room } from './supabase';
-import { DEFAULT_AVATAR } from './supabase';
+import type { Profile, Room, ChatMessage, RoomPlayer } from './supabase';
 
 type GameStore = {
   // Auth
-  playerId: string | null;
-  username: string | null;
-  setPlayer: (id: string, username: string) => void;
-  logout: () => void;
+  profile: Profile | null;
+  setProfile: (p: Profile | null) => void;
+  updateProfile: (p: Partial<Profile>) => void;
 
-  // Avatar
-  avatar: AvatarConfig;
-  setAvatar: (avatar: AvatarConfig) => void;
-
-  // Room
+  // Current room
   currentRoom: Room | null;
-  setCurrentRoom: (room: Room | null) => void;
+  setCurrentRoom: (r: Room | null) => void;
 
-  // Players in room
-  players: Player[];
-  setPlayers: (players: Player[]) => void;
-  updatePlayer: (player: Player) => void;
-  removePlayer: (id: string) => void;
+  // Room players
+  roomPlayers: RoomPlayer[];
+  setRoomPlayers: (p: RoomPlayer[]) => void;
+  upsertRoomPlayer: (p: RoomPlayer) => void;
+  removeRoomPlayer: (userId: string) => void;
 
   // Chat
   messages: ChatMessage[];
-  addMessage: (msg: ChatMessage) => void;
+  addMessage: (m: ChatMessage) => void;
   clearMessages: () => void;
 
-  // My position
-  myX: number;
-  myY: number;
-  setMyPosition: (x: number, y: number) => void;
+  // UI
+  activeTab: 'rooms' | 'room' | 'editor' | 'profile' | 'market' | 'ideas' | 'admin';
+  setActiveTab: (t: GameStore['activeTab']) => void;
+  viewingProfileId: string | null;
+  setViewingProfileId: (id: string | null) => void;
 };
 
 export const useGameStore = create<GameStore>()(
   persist(
     (set) => ({
-      playerId: null,
-      username: null,
-      setPlayer: (id, username) => set({ playerId: id, username }),
-      logout: () => set({ playerId: null, username: null, currentRoom: null }),
-
-      avatar: DEFAULT_AVATAR,
-      setAvatar: (avatar) => set({ avatar }),
+      profile: null,
+      setProfile: (p) => set({ profile: p }),
+      updateProfile: (p) => set((s) => ({ profile: s.profile ? { ...s.profile, ...p } : null })),
 
       currentRoom: null,
-      setCurrentRoom: (room) => set({ currentRoom: room, messages: [] }),
+      setCurrentRoom: (r) => set({ currentRoom: r, messages: [] }),
 
-      players: [],
-      setPlayers: (players) => set({ players }),
-      updatePlayer: (player) =>
-        set((state) => ({
-          players: state.players.some((p) => p.id === player.id)
-            ? state.players.map((p) => (p.id === player.id ? player : p))
-            : [...state.players, player],
+      roomPlayers: [],
+      setRoomPlayers: (p) => set({ roomPlayers: p }),
+      upsertRoomPlayer: (p) =>
+        set((s) => ({
+          roomPlayers: s.roomPlayers.some((x) => x.user_id === p.user_id)
+            ? s.roomPlayers.map((x) => (x.user_id === p.user_id ? p : x))
+            : [...s.roomPlayers, p],
         })),
-      removePlayer: (id) =>
-        set((state) => ({ players: state.players.filter((p) => p.id !== id) })),
+      removeRoomPlayer: (userId) =>
+        set((s) => ({ roomPlayers: s.roomPlayers.filter((x) => x.user_id !== userId) })),
 
       messages: [],
-      addMessage: (msg) =>
-        set((state) => ({
-          messages: [...state.messages.slice(-99), msg],
-        })),
+      addMessage: (m) => set((s) => ({ messages: [...s.messages.slice(-99), m] })),
       clearMessages: () => set({ messages: [] }),
 
-      myX: 50,
-      myY: 70,
-      setMyPosition: (x, y) => set({ myX: x, myY: y }),
+      activeTab: 'rooms',
+      setActiveTab: (t) => set({ activeTab: t }),
+      viewingProfileId: null,
+      setViewingProfileId: (id) => set({ viewingProfileId: id, activeTab: id ? 'profile' : 'rooms' }),
     }),
     {
-      name: 'varrisse-storage',
-      partialize: (state) => ({
-        playerId: state.playerId,
-        username: state.username,
-        avatar: state.avatar,
-      }),
+      name: 'varrisse-v2',
+      partialize: (s) => ({ profile: s.profile }),
     }
   )
 );
