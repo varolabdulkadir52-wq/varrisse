@@ -29,13 +29,17 @@ export default function AuthPage() {
     if (age < 13) return setError('13 yaşından küçükler kayıt olamaz');
 
     setLoading(true);
-    const email = `${username.toLowerCase()}@varrisse.game`;
+    // Önce username'in alınıp alınmadığını kontrol et
+    const { data: existing } = await supabase.from('profiles').select('id').eq('username', username.toLowerCase()).maybeSingle();
+    if (existing) { setError('Bu kullanıcı adı alınmış'); setLoading(false); return; }
+
+    const email = `${username.toLowerCase()}.${Date.now()}@varrisse-game.com`;
     const { error: err } = await supabase.auth.signUp({
       email,
       password,
-      options: { data: { username: username.toLowerCase(), birth_date: birthDate } },
+      options: { data: { username: username.toLowerCase(), birth_date: birthDate, auth_email: email } },
     });
-    if (err) { setError(err.message === 'User already registered' ? 'Bu kullanıcı adı alınmış' : err.message); setLoading(false); return; }
+    if (err) { setError(err.message.includes('already registered') ? 'Bu kullanıcı adı alınmış' : err.message); setLoading(false); return; }
     window.location.href = '/game';
   };
 
@@ -44,8 +48,17 @@ export default function AuthPage() {
     if (!username.trim()) return setError('Kullanıcı adı gir');
     if (!password) return setError('Şifre gir');
     setLoading(true);
-    const email = `${username.toLowerCase()}@varrisse.game`;
-    const { error: err } = await supabase.auth.signInWithPassword({ email, password });
+
+    // profiles tablosundan auth_email'i bul
+    const { data: prof } = await supabase
+      .from('profiles')
+      .select('auth_email')
+      .eq('username', username.toLowerCase())
+      .maybeSingle();
+
+    if (!prof?.auth_email) { setError('Kullanıcı bulunamadı'); setLoading(false); return; }
+
+    const { error: err } = await supabase.auth.signInWithPassword({ email: prof.auth_email, password });
     if (err) { setError('Kullanıcı adı veya şifre hatalı'); setLoading(false); return; }
     window.location.href = '/game';
   };
